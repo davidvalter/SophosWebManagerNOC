@@ -1,0 +1,75 @@
+<Request APIVersion="{{ fw_apiversion | default(sophos_apiversion) }}">
+    <Login>
+        <Username>{{ sophos_api_user }}</Username>
+        <Password>{{ sophos_api_pass }}</Password>
+    </Login>
+    <Set operation="{{ perfil_operacao }}">
+        <AdministrationProfile>
+            <Name>{{ sophos_profile_name }}</Name>
+            <Description>{{ sophos_profile_desc }}</Description>
+            <Dashboard>Read-Write</Dashboard>
+            <Wizard>Read-Only</Wizard>
+            <Objects>Read-Write</Objects>
+            <Network>Read-Write</Network>
+            <Firewall>Read-Write</Firewall>
+            <IPS>Read-Write</IPS>
+            <WebFilter>Read-Write</WebFilter>
+            <CloudApplicationDashboard>Read-Write</CloudApplicationDashboard>
+            <ZeroDayProtection>Read-Write</ZeroDayProtection>
+            <ApplicationFilter>Read-Write</ApplicationFilter>
+            <QoS>Read-Write</QoS>
+            <EmailProtection>Read-Write</EmailProtection>
+            <TrafficDiscovery>Read-Write</TrafficDiscovery>
+            <System>Read-Write
+                <Profile>None</Profile>
+                <Password>None</Password>
+                <CentralManagement>Read-Write</CentralManagement>
+                <Backup>None</Backup>
+                <Restore>None</Restore>
+                <Firmware>Read-Write</Firmware>
+                <Licensing>None</Licensing>
+                <Services>Read-Write</Services>
+                <Updates>Read-Write</Updates>
+                <RebootShutdown>Read-Write</RebootShutdown>
+                <HA>Read-Write</HA>
+                <DownloadCertificates>Read-Write</DownloadCertificates>
+                <OtherCertificateConfiguration>Read-Write</OtherCertificateConfiguration>
+                <Diagnostics>Read-Write</Diagnostics>
+                <OtherSystemConfiguration>Read-Write</OtherSystemConfiguration>
+            </System>
+            <WirelessProtection>Read-Write
+                <WirelessProtectionOverview>Read-Write</WirelessProtectionOverview>
+                <WirelessProtectionSettings>Read-Write</WirelessProtectionSettings>
+                <WirelessProtectionNetworkNetwork>Read-Write</WirelessProtectionNetworkNetwork>
+                <WirelessProtectionAccessPoint>Read-Write</WirelessProtectionAccessPoint>
+                <WirelessProtectionMesh>Read-Write</WirelessProtectionMesh>
+            </WirelessProtection>
+            <Identity>Read-Only
+                <Authentication>Read-Only</Authentication>
+                <Groups>Read-Only</Groups>
+                <Users>Read-Only</Users>
+                <Administrators>Read-Only</Administrators>
+                <GuestUsersManagement>Read-Write</GuestUsersManagement>
+                <OtherGuestUserSettings>Read-Write</OtherGuestUserSettings>
+                <Policy>Read-Write</Policy>
+                <TestExternalServerConnectivity>Read-Write</TestExternalServerConnectivity>
+                <ManageLiveUser>Read-Write</ManageLiveUser>
+            </Identity>
+            <VPN>Read-Write
+                <ConnectTunnel>Read-Write</ConnectTunnel>
+                <OtherVPNConfigurations>Read-Write</OtherVPNConfigurations>
+            </VPN>
+            <WAF>Read-Write
+                <Alerts>Read-Only</Alerts>
+                <OtherWAFConfiguration>Read-Write</OtherWAFConfiguration>
+            </WAF>
+            <LogsReports>Read-Write
+                <Configuration>Read-Write</Configuration>
+                <LogViewer>Read-Only</LogViewer>
+                <ReportsAccess>Read-Write</ReportsAccess>
+                <Four-EyeAuthenticationSettings>Read-Write</Four-EyeAuthenticationSettings>
+                <De-Anonymization>Read-Write</De-Anonymization>
+            </LogsReports>
+        </AdministrationProfile>
+    </Set>
+</Request>

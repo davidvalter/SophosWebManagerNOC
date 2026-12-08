@@ -1,0 +1,174 @@
+---
+# ---- 0. Progresso ---------------------------------------------------
+- name: Mostra progresso da execução
+  ansible.builtin.debug:
+    msg: "▶ Firewall {{ ansible_play_batch.index(inventory_hostname) + 1 }}/{{ ansible_play_batch | length }} desta vaga — {{ inventory_hostname }} (total no projeto: {{ groups['firewalls'] | length }})"
+  when: ansible_play_batch | length > 0
+
+# ---- 1. Resolução de acessibilidade (testa todos os IPs candidatos) --
+- name: Testa cada IP candidato do firewall
+  ansible.builtin.wait_for:
+    host: "{{ item }}"
+    port: "{{ api_port }}"
+    timeout: 5
+  loop: "{{ fw_ips | default([inventory_hostname]) }}"
+  register: ip_testes
+  ignore_errors: true
+  changed_when: false
+
+- name: Seleciona o primeiro IP acessível
+  ansible.builtin.set_fact:
+    fw_ip_ativo: >-
+      {{ (ip_testes.results
+          | selectattr('failed', 'equalto', false)
+          | map(attribute='item') | list | first)
+         | default('NONE') }}
+
+- name: Registra firewall inacessível em todos os IPs
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | INACESSIVEL | candidatos: {{ fw_ips | default([inventory_hostname]) | join(', ') }}"
+    create: true
+  delegate_to: localhost
+  when: fw_ip_ativo == 'NONE'
+
+- name: Pula este firewall
+  ansible.builtin.meta: end_host
+  when: fw_ip_ativo == 'NONE'
+
+# ---- 2. Consulta e descoberta da versão da API ----------------------
+- name: Consulta perfis de acesso existentes
+  ansible.builtin.uri:
+    url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      reqxml: >-
+        <Request APIVersion="{{ sophos_apiversion }}"><Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login><Get><AdministrationProfile><Filter key="Name" criteria="=" value="{{ sophos_profile_name }}"/></AdministrationProfile></Get></Request>
+    validate_certs: false
+    return_content: true
+    status_code: 200
+  register: perfil_consulta
+  failed_when: false
+
+- name: Descobre a versão real da API informada pelo firewall
+  ansible.builtin.set_fact:
+    fw_apiversion: >-
+      {{ (perfil_consulta.content | default('') | regex_findall('APIVersion="([0-9.]+)"'))
+         | first | default(sophos_apiversion) }}
+    fw_versao_informada: >-
+      {{ (perfil_consulta.content | default('') | regex_findall('APIVersion="([0-9.]+)"'))
+         | first | default('NENHUMA') }}
+
+- name: Extrai código e mensagem de status da consulta
+  ansible.builtin.set_fact:
+    fw_code: >-
+      {{ ((perfil_consulta.content | default('')) | regex_findall('code="([0-9]+)"'))
+         | first | default('N/D') }}
+    fw_msg: >-
+      {{ ((perfil_consulta.content | default('')) | regex_findall('<Status code="[0-9]+">([^<]+)</Status>'))
+         | first | default('sem detalhe') }}
+
+- name: Interpreta o resultado da consulta
+  ansible.builtin.set_fact:
+    consulta_status: >-
+      {{ 'ERRO_CONEXAO' if (perfil_consulta.failed | default(false))
+         else ('AUTH_FAIL' if ('Authentication Failure' in (perfil_consulta.content | default('')))
+         else ('API_OFF' if fw_code == '532'
+         else ('API_INDISPONIVEL' if fw_code == '529'
+         else ('ERRO' if fw_code not in ['N/D', '200', '526']
+         else 'OK')))) }}
+
+# ---- 2.1 Registro dos bloqueios detectados na consulta ---------------
+- name: Registra erro de conexão/HTTP na consulta
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | ERRO CONEXAO/HTTP NA CONSULTA ({{ perfil_consulta.status | default('sem resposta') }}) - verificar servico/TLS na porta da API"
+    create: true
+  delegate_to: localhost
+  when: consulta_status == 'ERRO_CONEXAO'
+
+- name: Registra API não habilitada
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | API NAO HABILITADA ({{ fw_code }}) | versao informada: {{ fw_versao_informada }} - habilitar no firewall e liberar IP da VM de automacao"
+    create: true
+  delegate_to: localhost
+  when: consulta_status == 'API_OFF'
+
+- name: Registra API indisponível
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | API INDISPONIVEL ({{ fw_code }}): {{ fw_msg }} | versao informada: {{ fw_versao_informada }} - conferir habilitacao da API e versao do firmware"
+    create: true
+  delegate_to: localhost
+  when: consulta_status == 'API_INDISPONIVEL'
+
+- name: Registra falha de autenticação
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | FALHA DE AUTENTICACAO - conferir usuario/senha no Vault"
+    create: true
+  delegate_to: localhost
+  when: consulta_status == 'AUTH_FAIL'
+
+- name: Registra erro inesperado na consulta
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | FALHA NA CONSULTA ({{ fw_code }}): {{ fw_msg }}"
+    create: true
+  delegate_to: localhost
+  when: consulta_status == 'ERRO'
+
+- name: Pula este firewall (consulta não prosseguiu)
+  ansible.builtin.meta: end_host
+  when: consulta_status != 'OK'
+
+# ---- 2.2 Verificar se o perfil existe ------------------------------
+- name: Define se o perfil já existe
+  ansible.builtin.set_fact:
+    perfil_existe: "{{ perfil_consulta.content is search('<Name>' ~ (sophos_profile_name | regex_escape) ~ '</Name>') }}"
+
+# ---- 3. Aplicar o perfil (sempre payload completo) ----------------
+- name: Define a operação (add quando não existe, update quando existe)
+  ansible.builtin.set_fact:
+    perfil_operacao: "{{ 'update' if perfil_existe else 'add' }}"
+
+- name: Aplica o perfil de acesso
+  ansible.builtin.uri:
+    url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      reqxml: "{{ lookup('template', 'perfil_opty.xml.j2') }}"
+    validate_certs: false
+    return_content: true
+    status_code: 200
+  register: perfil_aplicacao
+  failed_when: false
+  changed_when: "'code=\"200\"' in (perfil_aplicacao.content | default(''))"
+
+- name: Extrai código e mensagem da aplicação
+  ansible.builtin.set_fact:
+    apl_code: >-
+      {{ ((perfil_aplicacao.content | default('')) | regex_findall('code="([0-9]+)"'))
+         | first | default('N/D') }}
+    apl_msg: >-
+      {{ ((perfil_aplicacao.content | default('')) | regex_findall('<Status code="[0-9]+">([^<]+)</Status>'))
+         | first | default('sem detalhe') }}
+
+- name: Define o resultado desta execução
+  ansible.builtin.set_fact:
+    resultado: >-
+      {{ 'ERRO DE CONEXAO NA APLICACAO' if (perfil_aplicacao.failed | default(false))
+         else ('CRIADO COM SUCESSO' if (not perfil_existe and apl_code == '200')
+         else ('JA EXISTE - ATUALIZADO' if (perfil_existe and apl_code == '200')
+         else 'FALHA (' ~ apl_code ~ '): ' ~ apl_msg)) }}
+
+# ---- 4. Registro final --------------------------------------------
+- name: Registra resultado no relatório
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../files/reports/relatorio_perfil.log"
+    line: "{{ inventory_hostname }} | {{ resultado }} | apiversion: {{ fw_versao_informada }}"
+    create: true
+  delegate_to: localhost

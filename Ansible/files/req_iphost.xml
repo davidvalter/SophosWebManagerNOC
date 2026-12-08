@@ -1,0 +1,9 @@
+<Request APIVersion="2200.1">
+  <Login>
+    <Username>REPLACE_WITH_API_USER</Username>
+    <Password>REPLACE_WITH_API_PASS</Password>
+  </Login>
+  <Get>
+    <IPHost/>
+  </Get>
+</Request>

@@ -1,0 +1,210 @@
+# inventory/firewalls.yml
+# Organizado por família de firmware (eco da XML API + confirmação na interface webadmin — 20/10/2026)
+# Distribuição: 7x SFOS 22.x | 10x SFOS 21.x | 15x SFOS 20.0.x | 0 pendentes (32 hosts)
+# Nota: a eco identifica a FAMÍLIA, não o patch — ex.: SFOS 20.0.3 MR-3-Build427 ecoa 2000.2,
+#       a mesma APIVersion usada por todo patch 20.0.x
+---
+all:
+  children:
+
+    # Grupo agregador — os playbooks usam hosts: firewalls
+    firewalls:
+      children:
+        fw_sfos_22:
+        fw_sfos_21:
+        fw_sfos_20:
+        fw_pending:
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: /usr/bin/python3
+        api_port: 4444                # padrão; override por host (frota usa 7777)
+        sophos_apiversion: "2200.1"   # fallback; cada grupo de geração sobrescreve
+
+    # SFOS 22.x (eco 2200.1) — API ativa, perfil aplicado
+    fw_sfos_22:
+      vars:
+        sophos_apiversion: "2200.1"
+      hosts:
+        cooa-xgs:
+          fw_ips:
+            - 177.87.50.38
+            - 201.28.188.170
+          api_port: 7777
+        fwhobtag:
+          fw_ips:
+            - 201.47.171.154
+            - 187.63.104.134
+          api_port: 7777
+        hobhelioprates:
+          fw_ips:
+            - 187.9.86.114
+            - 200.214.187.162
+          api_port: 7777
+        hobl2:
+          fw_ips:
+            - 187.32.125.177
+            - 191.33.178.26
+            - 177.87.51.10
+            - 201.28.85.58
+          api_port: 7777
+        lofws001brf:
+          fw_ips:
+            - 10.61.0.254
+          api_port: 7777
+        ondina:
+          fw_ips:
+            - 200.195.236.133
+            - 200.205.12.2
+          api_port: 7777
+        rj_focus:
+          fw_ips:
+            - 177.124.216.250
+          api_port: 7777
+        pauloafonso:
+          fw_ips:
+            - 181.232.139.58
+            - diagnosepauloafonso-neotech.dyndns.org
+          api_port: 7777
+        
+
+    # SFOS 21.x (eco 2100.1) — API ativa, perfil aplicado
+    fw_sfos_21:
+      vars:
+        sophos_apiversion: "2100.1"
+      hosts:
+        barris:
+          fw_ips:
+            - 200.195.237.241
+            - 189.26.249.242
+            - 189.17.1.66
+          api_port: 7777
+        hobsobradinho_drvis:
+          fw_ips:
+            - 177.87.51.70
+            - 177.135.236.74
+          api_port: 7777
+        irece:
+          fw_ips:
+            - oftalmodiagnoseirece.dyndns.org
+          api_port: 7777
+        visaoasanorte:
+          fw_ips:
+            - 200.168.227.226
+            - 177.69.11.97
+            - 177.87.51.130
+          api_port: 7777
+        visaoasasul:
+          fw_ips:
+            - 177.87.50.222
+            - 201.47.170.194
+          api_port: 7777
+        visaoceilandia:
+          fw_ips:
+            - 189.59.9.98
+            - 187.63.104.114
+          api_port: 7777
+        visaogama:
+          fw_ips:
+            - 187.63.104.86
+            - 187.58.204.226
+          api_port: 7777
+        visaoguara:
+          fw_ips:
+            - 187.58.204.234
+            - 177.87.51.14
+          api_port: 7777
+        visasamambaia:
+          fw_ips:
+            - 187.63.104.130
+            - 187.58.204.154
+          api_port: 7777
+        visaotaguatinga:
+          fw_ips:
+            - 187.63.104.202
+            - 200.146.255.54
+            - 187.58.204.146
+          api_port: 7777
+
+    # SFOS 20.0.x (eco 2000.2) — versão confirmada na interface: SFOS 20.0.3 MR-3-Build427
+    # API ativa + IP da VM liberado; perfil já aplicado em 10 hosts, 5 recém-movidos aguardam execução
+    fw_sfos_20:
+      vars:
+        sophos_apiversion: "2000.2"
+      hosts:
+        dayhorc_ctb:            # movido de fw_pending em 20/10 — família 20.0.x confirmada na interface
+          fw_ips:
+            - 10.0.74.248
+          api_port: 7777
+        dayhorc_eun:            # movido de fw_pending em 20/10 — família 20.0.x confirmada na interface
+          fw_ips:
+            - 10.0.73.248
+          api_port: 7777
+        dayhorc_hba:            # movido de fw_pending em 20/10 — família 20.0.x confirmada na interface
+          fw_ips:
+            - 10.0.71.248
+          api_port: 7777
+        dayhorc_iof:
+          fw_ips:
+            - 200.143.112.102
+            - 187.115.170.250
+          api_port: 7777
+        dayhorc_itb:
+          fw_ips:
+            - 10.0.72.248
+          api_port: 7777
+        dayhorc_itg:
+          fw_ips:
+            - 200.143.112.62
+            - 201.59.146.190
+            - 187.91.170.226
+          api_port: 7777
+        eyecenterdowntown:
+          fw_ips:
+            - 10.21.21.200
+          api_port: 7777
+        eyecenternovaiguacu:
+          fw_ips:
+            - 201.48.21.125
+            - 187.16.101.62
+          api_port: 7777
+        eyecentersaocristovao:
+          fw_ips:
+            - 200.201.181.114
+            - 189.20.193.194
+          api_port: 7777
+        hog_inobgama:
+          fw_ips:
+            - 189.114.58.66
+            - 187.63.104.186
+          api_port: 7777
+        inobcss:                # movido de fw_pending em 20/10 — família 20.0.x confirmada na interface
+          fw_ips:
+            - 10.61.10.200
+          api_port: 7777
+        jardimdealah:
+          fw_ips:
+            - 10.21.9.200
+          api_port: 7777
+        lummenbarrashopping:
+          fw_ips:
+            - 10.21.16.200
+          api_port: 7777
+        lummenhoba:
+          fw_ips:
+            - 10.21.3.200
+          api_port: 7777
+        lummenleblon:
+          fw_ips:
+            - 10.21.2.200
+          api_port: 7777
+        lummenmeierhome:        # movido de fw_pending em 20/10 — família 20.0.x confirmada na interface
+          fw_ips:
+            - 10.21.1.200
+          api_port: 7777
+
+    # Holding — hosts com geração desconhecida entram aqui e são reclassificados
+    # após confirmação (sondagem HTTP ou interface webadmin)
+    fw_pending:
+      vars:
+        sophos_apiversion: "2200.1"   # só para não quebrar os playbooks
+      hosts: {}

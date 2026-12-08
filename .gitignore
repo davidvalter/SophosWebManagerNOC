@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+!frontend/.env.local.example
+*.key
+vault.key
+secrets/
+
+# Python / Backend
+backend/venv/
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.db
+*.sqlite*
+backend/logs/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/.next/
+
+# Ansible reports, backups & secrets
+Ansible/files/reports/*.log
+Ansible/files/backups/*.xml
+Ansible/inventory/group_vars/all/secrets.yml

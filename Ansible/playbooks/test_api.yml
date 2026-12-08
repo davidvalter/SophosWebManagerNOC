@@ -1,0 +1,49 @@
+---
+- name: Validacao da estrutura AdministrationProfile via XML API
+  hosts: firewalls
+  gather_facts: false
+
+  vars:
+    login_block: >-
+      <Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login>
+    perfil_nome: "Perfil Opty Admin"
+
+  tasks:
+
+    - name: Consulta todos os perfis de acesso (AdministrationProfile)
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:{{ api_port }}/webconsole/APIController"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          reqxml: >-
+            <Request APIVersion="{{ sophos_apiversion }}">{{ login_block }}<Get><AdministrationProfile/></Get></Request>
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: resp_perfis
+
+    - name: Salva a resposta completa em arquivo
+      ansible.builtin.copy:
+        content: "{{ resp_perfis.content }}"
+        dest: "{{ playbook_dir }}/../files/backups/AdministrationProfile_{{ inventory_hostname }}.xml"
+      delegate_to: localhost
+
+    - name: Resumo no console
+      ansible.builtin.debug:
+        msg:
+          autenticacao: "{{ 'Authentication Successful' in resp_perfis.content }}"
+          total_perfis: "{{ resp_perfis.content | regex_findall('<AdministrationProfile') | length }}"
+          nomes: "{{ resp_perfis.content | regex_findall('<Name>([^<]+)</Name>') | unique }}"
+
+    - name: Extrai a estrutura do perfil de referencia (se existir)
+      ansible.builtin.debug:
+        msg: >-
+          {{ resp_perfis.content | regex_findall('<AdministrationProfile>[\\s\\S]*?<Name>' ~ perfil_nome ~ '</Name>[\\s\\S]*?</AdministrationProfile>') | first | default('PERFIL NAO ENCONTRADO') }}
+      when: resp_perfis.content is search(perfil_nome)
+
+    - name: Valida autenticação
+      ansible.builtin.assert:
+        that: "'Authentication Successful' in resp_perfis.content"
+        success_msg: "API autenticando corretamente em {{ ansible_host }}"
+        fail_msg: "Falha na autenticacao em {{ ansible_host }}"

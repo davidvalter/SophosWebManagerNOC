@@ -1,0 +1,166 @@
+---
+- name: Sondagem de versões de firmware via HTTP (sem SSH)
+  hosts: firewalls
+  gather_facts: false
+
+  vars:
+    mapa_sfos:
+      "2205": "SFOS 22.5"
+      "2200": "SFOS 22.0"
+      "2105": "SFOS 21.5"
+      "2100": "SFOS 21.0"
+      "2005": "SFOS 20.5"
+      "2000": "SFOS 20.0"
+      "1905": "SFOS 19.5"
+      "1900": "SFOS 19.0"
+      "1850": "SFOS 18.5"
+      "1800": "SFOS 18.0"
+      "1750": "SFOS 17.5"
+      "1702": "SFOS 17.x"
+      "1700": "SFOS 17.0"
+    versoes_probe: ['2205.1', '2105.1', '2100.1', '2005.1', '2000.2', '1905.1', '1800.1']
+
+  tasks:
+
+    # ---- 0. Progresso ---------------------------------------------------
+    - name: Mostra progresso da execução
+      ansible.builtin.debug:
+        msg: "▶ {{ ansible_play_batch.index(inventory_hostname) + 1 }}/{{ ansible_play_batch | length }} — {{ inventory_hostname }}"
+
+    # ---- 1. Conectividade -------------------------------------------------
+    - name: Testa a porta da API em cada IP candidato
+      ansible.builtin.wait_for:
+        host: "{{ item }}"
+        port: "{{ api_port }}"
+        timeout: 5
+      loop: "{{ fw_ips | default([inventory_hostname]) }}"
+      register: ip_testes
+      ignore_errors: true
+      changed_when: false
+
+    - name: Seleciona o primeiro IP acessível
+      ansible.builtin.set_fact:
+        fw_ip_ativo: >-
+          {{ (ip_testes.results | selectattr('failed', 'equalto', false)
+             | map(attribute='item') | list | first) | default('NONE') }}
+
+    - name: Registra firewall inacessível
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_versoes.log"
+        line: "{{ inventory_hostname }} | INACESSIVEL | candidatos: {{ fw_ips | default([inventory_hostname]) | join(', ') }}"
+        create: true
+      delegate_to: localhost
+      when: fw_ip_ativo == 'NONE'
+
+    - name: Pula este firewall
+      ansible.builtin.meta: end_host
+      when: fw_ip_ativo == 'NONE'
+
+    # ---- 2. Sonda A — eco direto (Set de entidade inexistente, nunca aplica nada) --
+    - name: Sonda A — Set de entidade inexistente
+      ansible.builtin.uri:
+        url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          reqxml: >-
+            <Request APIVersion="{{ sophos_apiversion }}"><Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login><Set operation="add"><ZZZVersaoProbe/></Set></Request>
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: sonda_set
+      failed_when: false
+      changed_when: false
+
+    - name: Extrai eco, código, autenticação e mensagem da Sonda A
+      ansible.builtin.set_fact:
+        sonda_set_eco: >-
+          {{ ((sonda_set.content | default('')) | regex_findall('APIVersion="([0-9.]+)"')) | first | default('') }}
+        sonda_set_code: >-
+          {{ ((sonda_set.content | default('')) | regex_findall('code="([0-9]+)"')) | first | default('N/D') }}
+        sonda_set_auth: >-
+          {{ 'ok' if ('Authentication Successful' in (sonda_set.content | default(''))) else ('falha' if ('Authentication Failure' in (sonda_set.content | default(''))) else 'n/a') }}
+        sonda_set_msg: >-
+          {{ ((sonda_set.content | default('')) | regex_findall('<Status code="[0-9]+">([^<]+)</Status>')) | first | default('sem detalhe') }}
+
+    # ---- 3. Sonda B — descoberta da versão (só se A não ecoou e A não falhou) --
+    - name: Sonda B — testa versões candidatas
+      ansible.builtin.uri:
+        url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          reqxml: >-
+            <Request APIVersion="{{ item }}"><Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login><Set operation="add"><ZZZVersaoProbe/></Set></Request>
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      loop: "{{ versoes_probe }}"
+      register: sonda_b
+      failed_when: false
+      changed_when: false
+      when: (sonda_set_eco | default('') == '') and not (sonda_set.failed | default(false))
+
+    - name: Extrai eco e código de cada versão sondada
+      ansible.builtin.set_fact:
+        sonda_b_ecos: "{{ (sonda_b_ecos | default([])) + [{'versao': item.item, 'eco': (((item.content | default('')) | regex_findall('APIVersion=\"([0-9.]+)\"')) | first | default('')), 'code': (((item.content | default('')) | regex_findall('code=\"([0-9]+)\"')) | first | default('N/D'))}] }}"
+      loop: "{{ sonda_b.results | default([]) }}"
+      when: (sonda_set_eco | default('') == '') and not (sonda_set.failed | default(false))
+
+    - name: Define a versão reconhecida pela sondagem
+      ansible.builtin.set_fact:
+        sonda_b_eco: >-
+          {{ (sonda_b_ecos | default([]) | selectattr('eco', 'ne', '') | map(attribute='eco') | list | first) | default('') }}
+        sonda_b_versao_reconhecida: >-
+          {{ (sonda_b_ecos | default([]) | selectattr('eco', 'ne', '') | map(attribute='versao') | list | first) | default('') }}
+        sonda_b_tem_532: "{{ (sonda_b_ecos | default([]) | selectattr('code', 'equalto', '532') | list | length) > 0 }}"
+      when: (sonda_set_eco | default('') == '') and not (sonda_set.failed | default(false))
+
+    - name: Define a eco da API disponível até aqui
+      ansible.builtin.set_fact:
+        fw_eco_api: >-
+          {{ (sonda_set_eco | default('')) if (sonda_set_eco | default('')) else (sonda_b_eco | default('')) }}
+
+    # ---- 4. Sonda C — página do webadmin (best-effort) ---------------------
+    - name: Sonda C — GET na página inicial do webadmin
+      ansible.builtin.uri:
+        url: "https://{{ fw_ip_ativo }}:{{ api_port }}/"
+        method: GET
+        follow_redirects: all
+        validate_certs: false
+        return_content: true
+        status_code: [200, 301, 302, 303, 307, 404]
+      register: sonda_html
+      failed_when: false
+      changed_when: false
+      when: (fw_eco_api | default('') == '') and not (sonda_set.failed | default(false))
+
+    - name: Procura versão no HTML do webadmin
+      ansible.builtin.set_fact:
+        html_versao: >-
+          {{ ((sonda_html.content | default('')) | regex_findall('(?:SFOS|Sophos Firewall)[^0-9]{0,4}([0-9]+\.[0-9]+(?:\.[0-9]+)?)')) | first | default('') }}
+      when: not (sonda_html.skipped | default(false))
+
+    # ---- 5. Consolidação ----------------------------------------------------
+    - name: Consolida versão, fonte e status da API
+      ansible.builtin.set_fact:
+        fw_eco_final: "{{ fw_eco_api | default('') }}"
+        fw_versao_final: >-
+          {{ ('SFOS ' ~ html_versao) if html_versao | default('') else (mapa_sfos[(fw_eco_api | default('') | trim).split('.')[0]] | default(('geracao ' ~ fw_eco_api) if fw_eco_api | default('') else 'VERSAO N/D - investigar')) }}
+        fw_fonte: >-
+          {{ 'pagina-web' if html_versao | default('') else ('sonda-set' if (sonda_set_eco | default('')) else ('sonda-versions' if (sonda_b_eco | default('')) else 'nenhuma')) }}
+        api_status: >-
+          {{ ('ERRO CONEXAO/HTTP (http ' ~ (sonda_set.status | default('?')) ~ ')' if (sonda_set.failed | default(false))
+             else ('API ATIVA' if (sonda_set_auth | default('n/a')) == 'ok'
+             else ('API ATIVA - USUARIO/SENHA REJEITADOS: criar/conferir brf-automate' if (sonda_set_auth | default('n/a')) == 'falha'
+             else ('API DESABILITADA (532): habilitar no webadmin e liberar IP da VM' if sonda_set_code | default('N/D') == '532'
+             else ('API DESABILITADA (532 na sondagem de versoes): habilitar no webadmin' if sonda_b_tem_532 | default(false)
+             else 'API INDISPONIVEL (' ~ sonda_set_code | default('N/D') ~ '): ' ~ sonda_set_msg | default('sem detalhe')))))) }}
+
+    # ---- 6. Registro ----------------------------------------------------------
+    - name: Registra resultado no relatório
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_versoes.log"
+        line: "{{ inventory_hostname }} | {{ fw_versao_final }} | api: {{ api_status }} | eco-api: {{ fw_eco_final if fw_eco_final else '-' }} | fonte: {{ fw_fonte }}{{ (' | versao-reconhecida: ' ~ sonda_b_versao_reconhecida) if sonda_b_versao_reconhecida | default('') else '' }}"
+        create: true
+      delegate_to: localhost

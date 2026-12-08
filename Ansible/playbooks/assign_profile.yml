@@ -1,0 +1,374 @@
+---
+# playbooks/assign_profile.yml
+# Verifica se administradores-alvo existem em cada firewall e, se existirem,
+# atribui a eles o perfil definido em sophos_profile_name ("Perfil Opty Admin").
+# Entidade correta (doc Sophos XML API): <User> com <UserType>Administrator</UserType>
+# — login em <Username>, perfil em <Profile>.
+#
+# v2 — blocos <User> com atributos; UserType ausente = DESCONHECIDO; tipo
+#      comparado case-insensitive; dry-run com linha de diagnóstico.
+# v3 — matching por LOGIN LOCAL (parte do Username antes de @), case-insensitive.
+# v4 — otimização de memória (VM de 2 GiB):
+#      a) serial: 1 — um firewall por vez;
+#      b) bloco XML completo guardado APENAS para os alvos (≤5); os demais
+#         usuários ficam só como registro leve (username/tipo/perfil);
+#      c) liberação de fatos em 3 pontos (resposta bruta → blocos brutos →
+#         tudo, ao final de cada firewall);
+#      d) progresso com contagem real da frota.
+# v5 — modo_dry_run avaliado com | bool (aceita -e modo_dry_run=false via CLI).
+# v6 — SFOS 20: remove o atributo transactionid="" do bloco ecoado no update
+#      (com ele, o firewall autentica e NÃO processa o Set — resposta só com
+#      o ack de login); avaliação classifica esse caso como SET NAO PROCESSADO;
+#      debug mascara a senha no payload exibido.
+#
+# Uso:
+#   1) Simulação (só consulta, não aplica nada):
+#      ansible-playbook playbooks/assign_profile.yml --ask-vault-pass
+#   2) Aplicar de verdade:
+#      ansible-playbook playbooks/assign_profile.yml --ask-vault-pass -e modo_dry_run=false
+- name: Atribui o perfil de acesso aos administradores-alvo
+  hosts: firewalls
+  gather_facts: false
+  serial: 1                      # v4: um firewall por vez — o pico de RAM fica em 1 resposta
+
+  vars:
+    modo_dry_run: true              # true = só consulta e mostra o que faria; false = aplica
+    sophos_profile_name: "Perfil Opty Admin"
+    usuarios_alvo:
+      - adm.paulo.tzelikis
+      - adm.marlon.tamanini        # grafia confirmada no firewall (era tamarini)
+      - adm.laercio.frohlich       # grafia confirmada no firewall (era frolich)
+      - adm.vandeir.marques
+      - adm.maykon.leite
+
+  tasks:
+
+    # ---- 0. Progresso ---------------------------------------------------
+    # v4: ansible_play_hosts_all em vez de ansible_play_batch (que vira "1/1" com serial)
+    - name: Mostra progresso da execução
+      ansible.builtin.debug:
+        msg: "▶ Firewall {{ ansible_play_hosts_all.index(inventory_hostname) + 1 }}/{{ ansible_play_hosts_all | length }} — {{ inventory_hostname }} (execução serial)"
+
+    # ---- 1. Conectividade -------------------------------------------------
+    - name: Testa a porta da API em cada IP candidato
+      ansible.builtin.wait_for:
+        host: "{{ item }}"
+        port: "{{ api_port }}"
+        timeout: 5
+      loop: "{{ fw_ips | default([inventory_hostname]) }}"
+      register: ip_testes
+      ignore_errors: true
+      changed_when: false
+
+    - name: Seleciona o primeiro IP acessível
+      ansible.builtin.set_fact:
+        fw_ip_ativo: >-
+          {{ (ip_testes.results | selectattr('failed', 'equalto', false)
+             | map(attribute='item') | list | first) | default('NONE') }}
+
+    - name: Registra firewall inacessível
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | INACESSIVEL | candidatos: {{ fw_ips | default([inventory_hostname]) | join(', ') }}"
+        create: true
+      delegate_to: localhost
+      when: fw_ip_ativo == 'NONE'
+
+    - name: Pula este firewall
+      ansible.builtin.meta: end_host
+      when: fw_ip_ativo == 'NONE'
+
+    # ---- 2. Consulta TODOS os usuários (entidade <User> da doc) -------------
+    # O GET traz administradores E usuários comuns — o filtro por UserType é local.
+    # (Filtro no GET não serve para descoberta: é igualdade exata e case-sensitive,
+    #  e o login gravado inclui o sufixo de domínio.)
+    - name: Consulta todos os usuários do firewall
+      ansible.builtin.uri:
+        url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          reqxml: >-
+            <Request APIVersion="{{ sophos_apiversion }}"><Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login><Get><User/></Get></Request>
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: user_consulta
+
+    - name: Extrai código e mensagem da consulta
+      ansible.builtin.set_fact:
+        user_code: >-
+          {{ ((user_consulta.content | default('')) | regex_findall('code="([0-9]+)"')) | first | default('N/D') }}
+        user_msg: >-
+          {{ ((user_consulta.content | default('')) | regex_findall('<Status code="[0-9]+">([^<]+)</Status>')) | first | default('sem detalhe') }}
+
+    - name: Interpreta o resultado da consulta
+      ansible.builtin.set_fact:
+        consulta_status: >-
+          {{ 'ERRO_CONEXAO' if (user_consulta.failed | default(false))
+             else ('AUTH_FAIL' if ('Authentication Failure' in (user_consulta.content | default('')))
+             else ('IP_BLOQUEADO' if user_code == '534'
+             else ('API_OFF' if user_code == '532'
+             else ('VERSAO_NAO_RECONHECIDA' if (user_code == '529' and 'There is no API Version' in (user_consulta.content | default('')))
+             else ('ENTIDADE_INVALIDA' if (user_code == '529' and 'module is Invalid' in (user_consulta.content | default('')))
+             else ('API_INDISPONIVEL' if user_code == '529'
+             else ('ERRO' if user_code not in ['N/D', '200', '526']
+             else 'OK'))))))) }}
+
+    - name: Registra API não habilitada
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | API NAO HABILITADA ({{ user_code }}) - habilitar no firewall e liberar IP da VM de automacao"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'API_OFF'
+
+    - name: Registra API indisponível
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | API INDISPONIVEL ({{ user_code }}): {{ user_msg }}"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'API_INDISPONIVEL'
+
+    - name: Registra versão não reconhecida
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | VERSAO NAO RECONHECIDA (529) - conferir grupo do inventário (sophos_apiversion)"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'VERSAO_NAO_RECONHECIDA'
+
+    - name: Registra entidade inválida
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | ENTIDADE INVALIDA (529): nome do modulo nao reconhecido pelo firmware - conferir entidade do GET"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'ENTIDADE_INVALIDA'
+
+    - name: Registra IP da VM bloqueado pela allowlist
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | IP DA VM BLOQUEADO (534): liberar IP de origem em API settings"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'IP_BLOQUEADO'
+
+    - name: Registra falha de autenticação
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | FALHA DE AUTENTICACAO - conferir usuario/senha no Vault"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'AUTH_FAIL'
+
+    - name: Registra erro inesperado na consulta
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | FALHA NA CONSULTA ({{ user_code }}): {{ user_msg }}"
+        create: true
+      delegate_to: localhost
+      when: consulta_status == 'ERRO'
+
+    - name: Pula este firewall (consulta não prosseguiu)
+      ansible.builtin.meta: end_host
+      when: consulta_status != 'OK'
+
+    # ---- 3. Extração dos blocos <User> --------------------------------------
+    - name: Normaliza a resposta em uma única linha
+      ansible.builtin.set_fact:
+        users_xml: "{{ (user_consulta.content | default('')) | regex_replace('[\r\n]+', ' ') }}"
+
+    # OPT-2a — a resposta bruta não é mais necessária a partir daqui
+    - name: Libera a resposta bruta da memória
+      ansible.builtin.set_fact:
+        user_consulta: {}
+
+    # PATCH v2 — regex aceita <User> com atributos (ex.: <User oid="...">)
+    - name: Extrai os blocos de usuário da resposta
+      ansible.builtin.set_fact:
+        blocos_users: >-
+          {{ users_xml | regex_findall('<User(?:\s[^>]*)?>.*?</User>') }}
+
+    # OPT-1 — extração LEVE: sem o campo 'bloco'. Firewalls com centenas de
+    # usuários (SSL VPN etc.) deixam de manter N cópias de blocos grandes.
+    - name: Extrai username, tipo e perfil de cada usuário (registro leve)
+      ansible.builtin.set_fact:
+        usuarios_frota: "{{ (usuarios_frota | default([])) + [{
+          'username': ((item | regex_findall('<Username>([^<]+)</Username>')) | first | default('')),
+          'tipo': (((item | regex_findall('<UserType>([^<]*)</UserType>')) | first | default('DESCONHECIDO')) | trim),
+          'perfil_atual': (((item | regex_findall('<Profile>([^<]*)</Profile>')) | first | default('SEM PERFIL')) | trim) }] }}"
+      loop: "{{ blocos_users }}"
+      loop_control:
+        label: "{{ ((item | regex_findall('<Username>([^<]+)</Username>')) | first | default('?')) }}"
+
+    # ---- 4. Seleciona os alvos (login local, case-insensitive, só administradores) ---
+    # OPT-1 — o bloco completo (pesado) é guardado SOMENTE para os alvos (≤5);
+    # o zip alinha cada registro leve com o seu bloco original, pela posição.
+    - name: Seleciona os administradores-alvo (guarda o bloco completo só dos alvos)
+      ansible.builtin.set_fact:
+        alvos_frota: "{{ (alvos_frota | default([])) + [{'username': item.0.username, 'perfil_atual': item.0.perfil_atual, 'bloco': item.1}] }}"
+      loop: "{{ usuarios_frota | zip(blocos_users) | list }}"
+      when:
+        - ((item.0.username | regex_replace('@.*$', '')) | lower) in (usuarios_alvo | map('lower') | list)
+        - (item.0.tipo | lower) == 'administrator'
+      loop_control:
+        label: "{{ item.0.username }}"
+
+    - name: Separa alvos que existem como usuário comum (não administrador)
+      ansible.builtin.set_fact:
+        nao_administradores: "{{ (nao_administradores | default([])) + [item.0.username] }}"
+      loop: "{{ usuarios_frota | zip(blocos_users) | list }}"
+      when:
+        - ((item.0.username | regex_replace('@.*$', '')) | lower) in (usuarios_alvo | map('lower') | list)
+        - (item.0.tipo | lower) != 'administrator'
+      loop_control:
+        label: "{{ item.0.username }}"
+
+    # OPT-2b — a partir daqui só os alvos importam; o bruto inteiro pode ir embora
+    - name: Libera os blocos brutos da memória
+      ansible.builtin.set_fact:
+        users_xml: ""
+        blocos_users: []
+
+    # ---- 5. Monta o payload de atualização (eco do GET + Profile trocado) ----
+    # Regra de ouro do projeto: update nunca parcial. O payload é o bloco completo
+    # devolvido pelo GET (agora guardado só dos alvos), com <Profile> substituído
+    # e <Status> removido (read-only). O username completo (com domínio) vem no eco.
+    # v6 — SFOS 20: o GET devolve <User transactionid="">; reenviar esse atributo
+    # faz o firewall autenticar e DESCARTAR o Set. Ele é removido do eco.
+    - name: Monta o payload de atualização de cada alvo
+      ansible.builtin.set_fact:
+        payloads_alvos: >-
+          {{ (payloads_alvos | default([])) + [{'username': item.username, 'payload': payload_final}] }}
+      vars:
+        bloco_limpo: >-
+          {{ item.bloco
+             | regex_replace('<Password[^>]*>[^<]*</Password>', '')
+             | regex_replace('<Password\s*/>', '')
+             | regex_replace('<PasswordHash\s*/>', '')
+             | regex_replace('<Status>[^<]*</Status>', '')
+             | regex_replace('\s+transactionid="[^"]*"', '') }}
+        payload_final: >-
+          {{ (bloco_limpo | regex_replace('<Profile>[^<]*</Profile>', '<Profile>' ~ sophos_profile_name ~ '</Profile>'))
+             if ('<Profile>' in bloco_limpo)
+             else (bloco_limpo | replace('</User>', '<Profile>' ~ sophos_profile_name ~ '</Profile></User>')) }}
+      loop: "{{ alvos_frota | default([]) }}"
+      when: item.perfil_atual != sophos_profile_name
+      loop_control:
+        label: "{{ item.username }}"
+
+    # ---- 6. Aplicação (Set update por alvo) — pulada no dry-run ---------------
+    - name: Atribui o perfil a cada alvo encontrado
+      ansible.builtin.uri:
+        url: "https://{{ fw_ip_ativo }}:{{ api_port }}/webconsole/APIController"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          reqxml: >-
+            <Request APIVersion="{{ sophos_apiversion }}"><Login><Username>{{ sophos_api_user }}</Username><Password>{{ sophos_api_pass }}</Password></Login><Set operation="update">{{ item.payload }}</Set></Request>
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      loop: "{{ payloads_alvos | default([]) }}"
+      register: atribuicoes
+      when: not (modo_dry_run | bool)
+      changed_when: "'code=\"200\"' in (item.content | default(''))"
+      loop_control:
+        label: "{{ item.username }}"
+
+    # ---- 7. Avaliação por alvo -------------------------------------------------
+    # v6 — respostas que só trazem o ack de login (sem seção <Set>) são
+    # classificadas como SET NAO PROCESSADO, em vez de FALHA (N/D).
+    # ---- 7. Avaliação por alvo -------------------------------------------------
+    # v6.1 — reescrita com vars intermediárias (a v6 tinha um parêntese a menos
+    # no fechamento do ternário triplo). Mesma lógica: OK / SET NAO PROCESSADO / FALHA.
+    - name: Avalia o resultado de cada atribuição
+      ansible.builtin.set_fact:
+        resultados_atribuicao: "{{ (resultados_atribuicao | default([])) + [{'usuario': item.item.username, 'status': status_alvo | trim}] }}"
+      vars:
+        resposta: >-
+          {{ item.content | default('') }}
+        codigo: >-
+          {{ (resposta | regex_findall('code="([0-9]+)"')) | first | default('N/D') }}
+        mensagem: >-
+          {{ (resposta | regex_findall('<Status code="[0-9]+">([^<]+)</Status>')) | first | default('sem detalhe') }}
+        status_alvo: >-
+          {{ 'OK' if ('code="200"' in resposta)
+             else ('SET NAO PROCESSADO — resposta so com login' if (('Authentication Successful' in resposta) and ('<Set' not in resposta))
+             else ('FALHA (' ~ codigo ~ '): ' ~ mensagem)) }}
+      loop: "{{ atribuicoes.results | default([]) }}"
+      when: not (modo_dry_run | bool)
+      loop_control:
+        label: "{{ item.item.username }}"
+
+    # v6 — debug só dispara quando NÃO houve sucesso; a senha sai mascarada
+    - name: Diagnostico — payload e resposta bruta das atribuicoes sem sucesso
+      ansible.builtin.debug:
+        msg: |
+          PAYLOAD ENVIADO: {{ item.item.payload | regex_replace('<Password[^>]*>[^<]*</Password>', '<Password>***</Password>') | regex_replace('[\r\n]+', ' ') | truncate(800) }}
+          RESPOSTA RECEBIDA: {{ (item.content | default('VAZIO — corpo sem conteudo')) | regex_replace('[\r\n]+', ' ') | truncate(800) }}
+      loop: "{{ atribuicoes.results | default([]) }}"
+      when:
+        - not (modo_dry_run | bool)
+        - not ('code="200"' in (item.content | default('')))
+      loop_control:
+        label: "{{ item.item.username }}"
+
+    # ---- 8. Consolidação ---------------------------------------------------------
+    - name: Separa os alvos que já possuem o perfil
+      ansible.builtin.set_fact:
+        alvos_ja_com_perfil: "{{ (alvos_frota | default([])) | selectattr('perfil_atual', 'equalto', sophos_profile_name) | map(attribute='username') | list }}"
+
+    - name: Define os alvos não encontrados
+      ansible.builtin.set_fact:
+        nao_encontrados: "{{ (usuarios_alvo | map('lower') | list) | difference(((usuarios_frota | default([])) | map(attribute='username') | map('regex_replace', '@.*$', '') | map('lower') | list)) }}"
+
+    - name: Separa sucessos e falhas
+      ansible.builtin.set_fact:
+        alvos_ok: "{{ (resultados_atribuicao | default([])) | selectattr('status', 'equalto', 'OK') | map(attribute='usuario') | list }}"
+        alvos_falha: "{{ (resultados_atribuicao | default([])) | rejectattr('status', 'equalto', 'OK') | list }}"
+
+    - name: Define o resultado desta execução
+      ansible.builtin.set_fact:
+        resultado: >-
+          {{ ('DIAGNOSTICO — nada aplicado | code-consulta: ' ~ (user_code | default('N/D'))
+             ~ ' | usuarios extraidos: ' ~ ((usuarios_frota | default([])) | length)
+             ~ ' | alvos: ' ~ ((alvos_frota | default([])) | length) ~ ' de ' ~ (usuarios_alvo | length)
+             ~ ' | alvos encontrados: ' ~ (((alvos_frota | default([])) | map(attribute='username') | list | join(', ')) or '-')
+             ~ ' | perfis atuais dos alvos: ' ~ (((alvos_frota | default([])) | map(attribute='perfil_atual') | list | join(', ')) or '-')
+             ~ ' | nao encontrados: ' ~ (((nao_encontrados | default([])) | join(', ')) or '-')
+             ~ ' | para aplicar: -e modo_dry_run=false')
+             if (modo_dry_run | bool)
+             else (('NENHUM ALVO ENCONTRADO' if ((alvos_frota | default([])) | length == 0)
+             else ('ATRIBUIDO OK (' ~ (alvos_ok | length) ~ '): ' ~ (alvos_ok | join(', '))
+             ~ ((' | FALHAS: ' ~ (alvos_falha | map(attribute='status') | join(' ; '))) if (alvos_falha | length > 0) else '')))
+             ~ ((' | JA COM O PERFIL: ' ~ (alvos_ja_com_perfil | join(', '))) if (alvos_ja_com_perfil | length > 0) else '')
+             ~ ((' | NAO ENCONTRADOS: ' ~ (nao_encontrados | join(', '))) if (nao_encontrados | length > 0) else '')
+             ~ ((' | NAO ADMINISTRADORES (perfil nao aplicado): ' ~ (nao_administradores | join(', '))) if (nao_administradores | default([]) | length > 0) else '')) }}
+
+    # OPT-2c — esvazia a memória deste firewall ANTES de passar ao próximo.
+    # Tudo que sobra é a string 'resultado' (pequena). Com serial: 1, o pico de
+    # RAM fica limitado à resposta de UM firewall.
+    - name: Libera a memória dos fatos deste firewall
+      ansible.builtin.set_fact:
+        ip_testes: {}
+        usuarios_frota: []
+        alvos_frota: []
+        payloads_alvos: []
+        atribuicoes: {}
+        resultados_atribuicao: []
+        alvos_ok: []
+        alvos_falha: []
+        alvos_ja_com_perfil: []
+        nao_encontrados: []
+        nao_administradores: []
+
+    # ---- 9. Registro final --------------------------------------------
+    - name: Registra resultado no relatório
+      ansible.builtin.lineinfile:
+        path: "{{ playbook_dir }}/../files/reports/relatorio_atribuicao_perfil.log"
+        line: "{{ inventory_hostname }} | {{ resultado }}"
+        create: true
+      delegate_to: localhost

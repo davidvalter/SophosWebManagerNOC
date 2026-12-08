@@ -1,0 +1,5 @@
+---
+- name: Cria perfil de acesso "Perfil Opty Admin" nos firewalls
+  hosts: firewalls
+  roles:
+    - access_profile
