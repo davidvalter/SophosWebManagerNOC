@@ -23,6 +23,7 @@ export type ConnectivityStatus =
   | "AUTH_FAIL"
   | "API_OFF"
   | "IP_BLOQUEADO"
+  | "API_ERROR"
   | "UNKNOWN";
 
 export interface Firewall {
@@ -43,6 +44,7 @@ export interface CreateFirewallRequest {
   name: string;
   candidate_ips: string[];
   api_port: number;
+  group_name?: string;
   username: string;
   password: string;
 }
@@ -51,6 +53,7 @@ export interface UpdateFirewallRequest {
   name?: string;
   candidate_ips?: string[];
   api_port?: number;
+  group_name?: string | null;
   username?: string;
   password?: string;
 }
@@ -104,6 +107,13 @@ export interface InspectResponse<T = Record<string, unknown>> {
   entities: T[];
   count?: number;
   raw_xml?: string;
+}
+
+export interface InspectOptions {
+  kind?: string;
+  user_type?: string;
+  search?: string;
+  include_raw_xml?: boolean;
 }
 
 export type JobStatus =
