@@ -5,6 +5,7 @@ import type {
   CreateJobResponse,
   Firewall,
   ImportAnsibleResponse,
+  InspectOptions,
   InspectResponse,
   Job,
   JobStreamEvent,
@@ -58,6 +59,23 @@ async function parseErrorPayload(res: Response): Promise<{ detail: string; data?
     if (typeof data.message === "string" && data.message.length > 0) {
       return { detail: data.message, data };
     }
+    if (Array.isArray(data.detail)) {
+      const messages = data.detail
+        .map((issue) => {
+          if (typeof issue === "string") return issue;
+          if (
+            typeof issue === "object" &&
+            issue !== null &&
+            "msg" in issue &&
+            typeof issue.msg === "string"
+          ) {
+            return issue.msg;
+          }
+          return "";
+        })
+        .filter(Boolean);
+      if (messages.length > 0) return { detail: messages.join("; "), data };
+    }
     return { detail: fallback, data };
   } catch {
     return { detail: fallback };
@@ -96,6 +114,13 @@ export async function apiFetch<T>(
   });
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      path !== "/api/auth/login" &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new Event("sophos:auth-expired"));
+    }
     const { detail, data } = await parseErrorPayload(response);
     throw new ApiError(response.status, detail, data);
   }
@@ -174,9 +199,14 @@ export const firewallsApi = {
 export const modulesApi = {
   inspect<T = Record<string, unknown>>(
     module: SophosModule,
-    firewallId: number
+    firewallId: number,
+    options: InspectOptions = {}
   ): Promise<InspectResponse<T>> {
     const query = new URLSearchParams({ firewall_id: String(firewallId) });
+    if (options.kind) query.set("kind", options.kind);
+    if (options.user_type) query.set("user_type", options.user_type);
+    if (options.search) query.set("search", options.search);
+    if (options.include_raw_xml) query.set("include_raw_xml", "true");
     return apiFetch<InspectResponse<T>>(
       `/api/modules/${module}/inspect?${query.toString()}`,
       { method: "GET" }
@@ -196,8 +226,13 @@ export const jobsApi = {
       body: payload,
     });
   },
-  list(): Promise<Job[]> {
-    return apiFetch<Job[]>("/api/jobs", { method: "GET" });
+  list(params: { limit?: number; offset?: number; module?: string } = {}): Promise<Job[]> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    if (params.module) search.set("module", params.module);
+    const query = search.toString();
+    return apiFetch<Job[]>("/api/jobs" + (query ? "?" + query : ""), { method: "GET" });
   },
   get(id: number): Promise<Job> {
     return apiFetch<Job>(`/api/jobs/${id}`, { method: "GET" });
